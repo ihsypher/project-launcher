@@ -270,20 +270,45 @@ enum ClaudeApp {
     /// The chat or project open in the Claude app, e.g. "https://claude.ai/chat/<id>",
     /// read from its window through Accessibility. nil if Claude isn't open or is on another page.
     static func currentLink() -> String? {
+        currentChat()?.link
+    }
+
+    /// The chat or project showing in Claude: its link and its name ("Lab 3 report").
+    /// `wait`: give Claude a few seconds to build its page for Accessibility the first time
+    /// (for capturing); without it, look once (for a quick check while opening or closing).
+    static func currentChat(wait: Bool = true) -> (link: String, title: String?)? {
         guard let id = bundleID(),
               let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first,
               AX.ensureTrusted(prompt: false) else { return nil }
         prepareAccessibility()
-        // The first time, Claude can take a couple of seconds to build its tree.
-        for attempt in 0..<12 {
+        for attempt in 0..<(wait ? 12 : 1) {
             if attempt > 0 { Thread.sleep(forTimeInterval: 0.25) }
             for window in AX.windows(pid: app.processIdentifier) where !AX.isMinimized(window) {
-                for url in AX.webAreaURLs(in: window) {
-                    if let link = chatLink(from: url) { return link }
+                for page in AX.webPages(in: window) {
+                    if let link = chatLink(from: page.url) { return (link, chatTitle(page.title)) }
                 }
             }
         }
         return nil
+    }
+
+    /// "Lab 3 report - Claude" -> "Lab 3 report". nil while it's loading or untitled.
+    private static func chatTitle(_ pageTitle: String) -> String? {
+        var t = pageTitle.trimmingCharacters(in: .whitespaces)
+        for suffix in [" - Claude", " – Claude", " | Claude"] where t.hasSuffix(suffix) {
+            t = String(t.dropLast(suffix.count))
+        }
+        let generic: Set<String> = ["", "Claude", "New chat", "New session", "Loading…", "Loading..."]
+        return generic.contains(t) ? nil : t
+    }
+
+    /// The same link written the same way, for comparing ("claude.ai/chat/abc" and
+    /// "https://claude.ai/chat/abc/" match).
+    static func sameChat(_ a: String, _ b: String) -> Bool {
+        guard let x = deepLink(from: a)?.absoluteString.lowercased(),
+              let y = deepLink(from: b)?.absoluteString.lowercased() else { return false }
+        func trim(_ s: String) -> String { s.hasSuffix("/") ? String(s.dropLast()) : s }
+        return trim(x) == trim(y)
     }
 
     /// Claude is an Electron app: it only exposes its pages to Accessibility once asked to.
@@ -958,7 +983,12 @@ enum AX {
 
     /// Addresses of the web pages inside a window (for Electron apps such as Claude).
     static func webAreaURLs(in window: AXUIElement) -> [URL] {
-        var urls: [URL] = []
+        webPages(in: window).map(\.url)
+    }
+
+    /// The web pages inside a window, with each page's title (e.g. "Lab 3 - Claude").
+    static func webPages(in window: AXUIElement) -> [(url: URL, title: String)] {
+        var urls: [(url: URL, title: String)] = []
         var queue: [(AXUIElement, Int)] = [(window, 0)]
         var visited = 0
         while !queue.isEmpty, visited < 4000 {
@@ -968,7 +998,7 @@ enum AX {
                 var value: CFTypeRef?
                 if AXUIElementCopyAttributeValue(element, kAXURLAttribute as CFString, &value) == .success,
                    let url = value as? URL {
-                    urls.append(url)
+                    urls.append((url, string(element, kAXTitleAttribute) ?? ""))
                 }
             }
             guard depth < 30 else { continue }

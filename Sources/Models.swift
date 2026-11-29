@@ -75,6 +75,8 @@ struct Project: Codable, Identifiable, Hashable {
     var claudeLink: String = ""
     /// What happens to the Claude app when the project closes: "quit", "hide" or "leave".
     var claudeOnClose: String = "minimise"
+    /// The Claude chat's name, as Claude showed it last ("Lab 3 report").
+    var claudeTitle: String? = nil
     /// Optional due date, shown as a countdown in the menu.
     var deadline: Date? = nil
     /// Saved window positions, one layout per screen setup (see ScreenSetup).
@@ -87,7 +89,7 @@ struct Project: Codable, Identifiable, Hashable {
     var archived: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case id, name, groupID, files, urls, braveWindowNames, icon, color, hideAppsOnClose, minimiseAppsOnClose, quitAppsOnClose, claudeLink, claudeOnClose
+        case id, name, groupID, files, urls, braveWindowNames, icon, color, hideAppsOnClose, minimiseAppsOnClose, quitAppsOnClose, claudeLink, claudeOnClose, claudeTitle
         case deadline, layouts, timeLog, activeSession, archived
         case legacyParentID = "parentID"
     }
@@ -120,6 +122,7 @@ extension Project {
         quitAppsOnClose = try c.decodeIfPresent([String].self, forKey: .quitAppsOnClose) ?? []
         claudeLink = try c.decodeIfPresent(String.self, forKey: .claudeLink) ?? ""
         claudeOnClose = try c.decodeIfPresent(String.self, forKey: .claudeOnClose) ?? "minimise"
+        claudeTitle = try c.decodeIfPresent(String.self, forKey: .claudeTitle)
         deadline = try c.decodeIfPresent(Date.self, forKey: .deadline)
         layouts = try c.decodeIfPresent([String: [SavedFrame]].self, forKey: .layouts) ?? [:]
         timeLog = try c.decodeIfPresent([WorkSession].self, forKey: .timeLog) ?? []
@@ -241,6 +244,23 @@ final class ProjectStore: ObservableObject {
         let now = Date()
         update(p.id) { $0.activeSession = ActiveSession(start: now, lastBeat: now) }
         scheduleCheck(p.id, opened: true)
+        // Once the chat has loaded, note its name (it can be renamed in Claude).
+        if !p.claudeLink.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.openIDs.contains(p.id) else { return }
+                    self.noteClaudeTitle(p.id)
+                }
+            }
+        }
+    }
+
+    /// Saves the name of the project's chat if Claude is showing it now.
+    func noteClaudeTitle(_ id: UUID) {
+        guard let p = projects.first(where: { $0.id == id }), !p.claudeLink.isEmpty,
+              let chat = ClaudeApp.currentChat(wait: false), let title = chat.title,
+              ClaudeApp.sameChat(chat.link, p.claudeLink), title != p.claudeTitle else { return }
+        update(id) { $0.claudeTitle = title }
     }
 
     /// `next`: the project about to open instead, whose apps, files and windows are left alone.
@@ -252,6 +272,7 @@ final class ProjectStore: ObservableObject {
         if UserDefaults.standard.object(forKey: Self.saveLayoutOnCloseKey) as? Bool ?? true {
             saveLayoutOnClose(p)
         }
+        noteClaudeTitle(p.id)
         Launcher.close(p, keepRunning: keep, keeping: next)
         openIDs.remove(p.id)
         endSession(p.id)
@@ -600,7 +621,8 @@ final class ProjectStore: ObservableObject {
         let taken = Set((projects.filter { $0.id == id || isOpen($0) }).flatMap { $0.files.map(resolved) })
         let newFiles = Capture.openFiles().filter { !taken.contains(resolved($0)) }
         let brave = Brave.captureFrontWindow().flatMap { p.braveWindowNames.contains($0) ? nil : $0 }
-        let claude = p.claudeLink.isEmpty ? ClaudeApp.currentLink() : nil
+        let chat = p.claudeLink.isEmpty ? ClaudeApp.currentChat() : nil
+        let claude = chat?.link
         // Apps not already in this or another open project.
         let newApps = Capture.openApps(besides: p.files + newFiles)
             .filter { !taken.contains(resolved($0)) }
@@ -627,7 +649,7 @@ final class ProjectStore: ObservableObject {
             q.files.append(contentsOf: newFiles + chosenApps)
             q.minimiseAppsOnClose.append(contentsOf: chosenApps)
             if let brave { q.braveWindowNames.append(brave) }
-            if let claude { q.claudeLink = claude }
+            if let chat { q.claudeLink = chat.link; q.claudeTitle = chat.title }
         }
         if let updated = projects.first(where: { $0.id == id }) {
             let frames = Layouts.capture(updated)

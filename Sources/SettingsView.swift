@@ -75,6 +75,7 @@ private struct GeneralSettings: View {
     @AppStorage(ProjectStore.closeOthersKey) private var closeOthers = true
     @AppStorage(ProjectStore.saveLayoutOnCloseKey) private var saveLayoutOnClose = true
     @AppStorage(ProjectStore.menuOrderKey) private var menuOrder = "manual"
+    @AppStorage(MenuPanel.searchKey) private var menuSearch = true
     @AppStorage(ProjectStore.idleMinutesKey) private var idleMinutes = 10
     @State private var openAtLogin = LoginItem.isEnabled
 
@@ -87,6 +88,8 @@ private struct GeneralSettings: View {
                                 "Saved for each screen setup when a project closes.", isOn: $saveLayoutOnClose)
             }
             Section {
+                DescribedToggle("Search box in the menu",
+                                "Type to find a project. When off, ⌘1–9 open the first nine.", isOn: $menuSearch)
                 Picker("Menu order", selection: $menuOrder) {
                     Text("Manual").tag("manual")
                     Text("Recently used").tag("recent")
@@ -104,7 +107,7 @@ private struct GeneralSettings: View {
                 ))
             }
         }
-        .settingsPage(height: 330)
+        .settingsPage(height: 390)
     }
 }
 

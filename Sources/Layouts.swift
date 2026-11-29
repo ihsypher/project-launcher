@@ -514,7 +514,7 @@ enum Capture {
         p.name = "Captured \(formatter.string(from: Date()))"
         p.files = openFiles()
         if let name = Brave.captureFrontWindow() { p.braveWindowNames = [name] }
-        if let link = ClaudeApp.currentLink() { p.claudeLink = link }
+        if let chat = ClaudeApp.currentChat() { p.claudeLink = chat.link; p.claudeTitle = chat.title }
         return p
     }
 

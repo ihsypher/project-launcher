@@ -6,31 +6,37 @@ struct EditorView: View {
     @EnvironmentObject var store: ProjectStore
     /// Project or group waiting for "Delete?" to be confirmed.
     @State private var pendingDelete: UUID?
+    @State private var search = ""
+
+    private func matches(_ p: Project) -> Bool {
+        search.isEmpty || p.name.localizedCaseInsensitiveContains(search)
+    }
 
     var body: some View {
         NavigationSplitView {
             List(selection: $store.editorSelection) {
-                ForEach(store.activeProjects(in: nil)) { p in
+                ForEach(store.activeProjects(in: nil).filter(matches)) { p in
                     projectRow(p)
                 }
                 .onMove { store.moveProjects(in: nil, from: $0, to: $1) }
 
-                ForEach(store.groups) { g in
+                ForEach(store.groups.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || !store.activeProjects(in: $0.id).filter(matches).isEmpty }) { g in
                     groupRow(g)
-                    ForEach(store.activeProjects(in: g.id)) { p in
+                    ForEach(store.activeProjects(in: g.id).filter { matches($0) || g.name.localizedCaseInsensitiveContains(search) }) { p in
                         projectRow(p)
                     }
                     .onMove { store.moveProjects(in: g.id, from: $0, to: $1) }
                 }
 
-                if !store.archivedProjects.isEmpty {
+                if !store.archivedProjects.filter(matches).isEmpty {
                     Section("Archived") {
-                        ForEach(store.archivedProjects) { p in
+                        ForEach(store.archivedProjects.filter(matches)) { p in
                             projectRow(p).opacity(0.6)
                         }
                     }
                 }
             }
+
             .onDeleteCommand { pendingDelete = store.editorSelection }
             .navigationSplitViewColumnWidth(min: 200, ideal: 230)
             .safeAreaInset(edge: .bottom) {
@@ -94,13 +100,18 @@ struct EditorView: View {
             ProjectIcon(icon: p.icon, color: p.color, size: 18)
             Text(p.name).lineLimit(1)
             Spacer()
+            if let d = p.deadline, !p.archived {
+                Text(shortDue(d))
+                    .font(.caption).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .help(deadlineText(d).capitalizedFirst)
+            }
             if store.isOpen(p) {
                 Circle().fill(.green).frame(width: 6, height: 6)
                     .help("Open")
             }
         }
         .padding(.vertical, 1)
-        .padding(.leading, p.groupID == nil || p.archived ? 0 : 14)
         .tag(p.id)
         .contextMenu {
             Button(store.isOpen(p) ? "Close Project" : "Open Project") { store.toggle(p) }
@@ -130,14 +141,15 @@ struct EditorView: View {
     private func groupRow(_ g: ProjectGroup) -> some View {
         let index = store.groups.firstIndex(of: g) ?? 0
         return HStack(spacing: 8) {
-            Image(systemName: "folder.fill")
+            Text(g.name)
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
-                .frame(width: 18)
-            Text(g.name).fontWeight(.semibold).lineLimit(1)
+                .lineLimit(1)
             Spacer()
             Text(formatDuration(store.groupTime(g.id)))
-                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                .font(.system(size: 11)).monospacedDigit().foregroundStyle(.tertiary)
         }
+        .padding(.top, 8)
         .tag(g.id)
         .contextMenu {
             Button("New Project in Group") { store.editorSelection = store.addProject(group: g.id) }
@@ -148,6 +160,17 @@ struct EditorView: View {
                 .disabled(index == store.groups.count - 1)
             Divider()
             Button("Delete Group…", role: .destructive) { pendingDelete = g.id }
+        }
+    }
+
+    /// "12d", "Today", "2d late".
+    private func shortDue(_ d: Date) -> String {
+        let cal = Calendar.current
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: Date()), to: cal.startOfDay(for: d)).day ?? 0
+        switch days {
+        case ..<0: return "\(-days)d late"
+        case 0: return "Today"
+        default: return "\(days)d"
         }
     }
 
@@ -317,6 +340,7 @@ struct ProjectDetail: View {
     @State private var confirmReset = false
     @State private var showIconPicker = false
     @AppStorage("showAdvanced") private var showAdvanced = false
+    @State private var editingClaudeLink = false
     /// The row under the pointer, which shows its remove button.
     @State private var hovered: String?
     @FocusState private var nameFocused: Bool
@@ -334,16 +358,24 @@ struct ProjectDetail: View {
                         IconPicker(icon: $project.icon, color: $project.color)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        TextField("Project", text: $project.name)
+                        TextField("Name", text: $project.name, prompt: Text("Project name"))
+                            .labelsHidden()
                             .textFieldStyle(.plain)
-                            .font(.title2.weight(.semibold))
+                            .font(.title2.weight(.bold))
                             .focused($nameFocused)
-                        if !subtitle.isEmpty {
-                            Text(subtitle)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text(subtitle.isEmpty ? "Not open" : subtitle)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
+                    Spacer(minLength: 8)
+                    Button(isOpen ? "Close" : "Open") {
+                        if let p = store.projects.first(where: { $0.id == project.id }) { store.toggle(p) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(isOpen ? .secondary : .accentColor)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help(isOpen ? "Close the project (⌘↩)" : "Open the project (⌘↩)")
                 }
                 .padding(.vertical, 2)
             }
@@ -373,8 +405,25 @@ struct ProjectDetail: View {
                     Text("Drop files here, or add the windows you have open.")
                         .foregroundStyle(.secondary)
                 }
-                ForEach(project.files, id: \.self) { path in
-                    fileRow(path)
+                let groups = filesByApp
+                ForEach(groups, id: \.id) { group in
+                    if groups.count > 1 {
+                        HStack(spacing: 6) {
+                            if let icon = group.icon {
+                                Image(nsImage: icon).resizable().frame(width: 16, height: 16)
+                            }
+                            Text(group.name)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Text("\(group.paths.count)")
+                                .font(.system(size: 11)).monospacedDigit()
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.top, group.id == groups.first?.id ? 0 : 6)
+                    }
+                    ForEach(group.paths, id: \.self) { path in
+                        fileRow(path)
+                    }
                 }
                 HStack {
                     Button("Add Files…", action: addFiles)
@@ -384,11 +433,43 @@ struct ProjectDetail: View {
             }
 
             Section("Claude") {
-                TextField("Chat link", text: $project.claudeLink, prompt: Text("claude.ai/chat/…"))
-                if !project.claudeLink.trimmingCharacters(in: .whitespaces).isEmpty
-                    && ClaudeApp.deepLink(from: project.claudeLink) == nil {
-                    Text("Use a claude.ai chat or project link, not a share link.")
-                        .font(.caption).foregroundStyle(.red)
+                let hasLink = !project.claudeLink.trimmingCharacters(in: .whitespaces).isEmpty
+                if hasLink && !editingClaudeLink {
+                    LabeledContent("Chat") {
+                        HStack(spacing: 8) {
+                            Text(project.claudeTitle ?? "Name shows after the project next opens")
+                                .foregroundStyle(project.claudeTitle == nil ? .secondary : .primary)
+                                .lineLimit(1)
+                                .help(project.claudeLink)
+                            Button("Change…") { editingClaudeLink = true }
+                                .controlSize(.small)
+                        }
+                    }
+                } else {
+                    TextField("Chat link", text: Binding(
+                        get: { project.claudeLink },
+                        set: { project.claudeLink = $0; project.claudeTitle = nil }
+                    ), prompt: Text("Paste a claude.ai chat link"))
+                    .onSubmit { editingClaudeLink = false }
+                    if hasLink && ClaudeApp.deepLink(from: project.claudeLink) == nil {
+                        Text("Use a claude.ai chat or project link, not a share link.")
+                            .font(.caption).foregroundStyle(.red)
+                    }
+                    HStack {
+                        Button("Use Chat Open in Claude") {
+                            if let chat = ClaudeApp.currentChat() {
+                                project.claudeLink = chat.link
+                                project.claudeTitle = chat.title
+                                editingClaudeLink = false
+                            } else {
+                                Alerts.show("No chat found", "Open the chat in the Claude app, then try again.")
+                            }
+                        }
+                        if editingClaudeLink {
+                            Button("Done") { editingClaudeLink = false }
+                        }
+                        Spacer()
+                    }
                 }
                 Picker("On close", selection: $project.claudeOnClose) {
                     Text("Minimise").tag("minimise")
@@ -530,6 +611,43 @@ struct ProjectDetail: View {
             // A new project: ready to type its name.
             if project.name == Project().name { DispatchQueue.main.async { nameFocused = true } }
         }
+    }
+
+    private var isOpen: Bool { store.projects.first(where: { $0.id == project.id }).map(store.isOpen) == true }
+
+    /// The project's files grouped by the app they open in (Word, Preview, MATLAB…),
+    /// with an app and its own documents together. Groups keep the order of their first file.
+    private struct AppGroup { var id: String; var name: String; var icon: NSImage?; var paths: [String] }
+
+    private var filesByApp: [AppGroup] {
+        var groups: [AppGroup] = []
+        for path in project.files {
+            let (id, appURL) = owningApp(path)
+            if let i = groups.firstIndex(where: { $0.id == id }) {
+                groups[i].paths.append(path)
+            } else {
+                let name = id == "other" ? "Other"
+                    : appURL.map { (FileManager.default.displayName(atPath: $0.path) as NSString).deletingPathExtension
+                        .replacingOccurrences(of: "Microsoft ", with: "") } ?? id
+                groups.append(AppGroup(id: id, name: name.hasPrefix("MATLAB") ? "MATLAB" : name,
+                                       icon: appURL.map { NSWorkspace.shared.icon(forFile: $0.path) }, paths: [path]))
+            }
+        }
+        return groups
+    }
+
+    /// The app a file opens in: the app itself for a .app, its default app, or for a missing
+    /// file the app that opens its kind of file.
+    private func owningApp(_ path: String) -> (id: String, url: URL?) {
+        if let id = appBundleID(path) {
+            return (id, NSWorkspace.shared.urlForApplication(withBundleIdentifier: id))
+        }
+        let ext = (path as NSString).pathExtension
+        if let type = UTType(filenameExtension: ext), let url = NSWorkspace.shared.urlForApplication(toOpen: type),
+           let id = Bundle(url: url)?.bundleIdentifier {
+            return (id, url)
+        }
+        return ("other", nil)
     }
 
     // MARK: Rows
