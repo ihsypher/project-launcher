@@ -74,20 +74,19 @@ let projectIconGroups: [(name: String, icons: [String])] = [
 /// Every symbol to choose from, in order.
 let projectIcons = projectIconGroups.flatMap(\.icons)
 
-/// A rounded, coloured tile with a white symbol, like an app icon.
+/// A rounded, coloured tile with a white symbol, like the icons in System Settings.
 struct ProjectIcon: View {
     var icon: String
     var color: String
     var size: CGFloat = 20
 
     var body: some View {
-        let tint = ProjectColor.named(color)
-        RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
-            .fill(LinearGradient(colors: [tint.opacity(0.85), tint], startPoint: .top, endPoint: .bottom))
+        RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+            .fill(ProjectColor.named(color))
             .frame(width: size, height: size)
             .overlay(
                 Image(systemName: icon)
-                    .font(.system(size: size * 0.5, weight: .semibold))
+                    .font(.system(size: size * 0.52, weight: .medium))
                     .foregroundStyle(.white)
             )
     }

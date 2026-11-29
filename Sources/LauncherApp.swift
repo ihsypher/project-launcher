@@ -75,6 +75,8 @@ struct MenuContent: View {
         Divider()
 
         Button("Edit Projects…") { EditorWindow.shared.show(store: store) }
+            .keyboardShortcut("e")
+        Button("Settings…") { SettingsWindow.shared.show(store: store) }
             .keyboardShortcut(",")
         // Checking by hand is in Settings; the menu only shows a waiting update.
         if store.updateAvailable {

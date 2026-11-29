@@ -281,7 +281,7 @@ final class ProjectStore: ObservableObject {
         update(id) { $0.archived = archived }
     }
 
-    // MARK: Links (projectlauncher://toggle?id=..., also open, close, closeall; or ?name=...)
+    // MARK: Links (projectlauncher://toggle?id=..., also open, close, closeall, edit, settings; or ?name=...)
 
     func handle(_ url: URL) {
         guard url.scheme == "projectlauncher" else { return }
@@ -291,6 +291,12 @@ final class ProjectStore: ObservableObject {
         let name = items.first { $0.name == "name" }?.value?.lowercased()
         Log.write("LINK \(url.absoluteString)")
         if action == "closeall" { closeAll(); return }
+        if action == "settings" { SettingsWindow.shared.show(store: self); return }
+        if action == "edit" {
+            if let id { editorSelection = id }
+            EditorWindow.shared.show(store: self)
+            return
+        }
         let target = projects.first { $0.id == id }
             ?? projects.first { !$0.archived && $0.name.lowercased() == name }
             ?? name.flatMap { n in projects.first { !$0.archived && $0.name.lowercased().contains(n) } }

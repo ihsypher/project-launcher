@@ -4,7 +4,6 @@ import AppKit
 
 struct EditorView: View {
     @EnvironmentObject var store: ProjectStore
-    @State private var showSettings = false
     /// Project or group waiting for "Delete?" to be confirmed.
     @State private var pendingDelete: UUID?
 
@@ -55,7 +54,7 @@ struct EditorView: View {
                     Spacer()
 
                     Button {
-                        showSettings = true
+                        SettingsWindow.shared.show(store: store)
                     } label: { Image(systemName: "gearshape") }
                     .help("Settings")
                 }
@@ -70,12 +69,10 @@ struct EditorView: View {
                 GroupDetail(group: groupBinding(for: id))
                     .id(id)
             } else {
-                Text("Select a project or group, or press + to add one")
-                    .foregroundStyle(.secondary)
+                Text("No Selection")
+                    .font(.title3)
+                    .foregroundStyle(.tertiary)
             }
-        }
-        .sheet(isPresented: $showSettings) {
-            SettingsView().environmentObject(store)
         }
         .confirmationDialog(deleteTitle, isPresented: Binding(
             get: { pendingDelete != nil },
@@ -139,8 +136,7 @@ struct EditorView: View {
             Text(g.name).fontWeight(.semibold).lineLimit(1)
             Spacer()
             Text(formatDuration(store.groupTime(g.id)))
-                .font(.caption).foregroundStyle(.secondary)
-                .help("Total time across this group's projects")
+                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
         .tag(g.id)
         .contextMenu {
@@ -169,7 +165,7 @@ struct EditorView: View {
         if store.groups.contains(where: { $0.id == id }) {
             return "Its projects are kept and become ungrouped."
         }
-        return "This removes the project's file list, links, layouts and time log from Project Launcher. The files themselves aren't touched."
+        return "Its settings and time are removed. Your files aren't touched."
     }
 
     /// Deletes, then selects whatever was next in the list so the selection doesn't vanish.
@@ -259,53 +255,48 @@ struct GroupDetail: View {
         let members = store.projects(in: group.id)
         Form {
             Section {
-                HStack(spacing: 14) {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(Color.secondary.opacity(0.2))
-                        .frame(width: 48, height: 48)
-                        .overlay(Image(systemName: "folder.fill").font(.system(size: 22)).foregroundStyle(.secondary))
-                    VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 12) {
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 40, height: 40)
+                    VStack(alignment: .leading, spacing: 2) {
                         TextField("Group", text: $group.name)
                             .textFieldStyle(.plain)
                             .font(.title2.weight(.semibold))
                             .focused($nameFocused)
-                        Text("\(members.count) project\(members.count == 1 ? "" : "s") · \(formatDuration(store.groupTime(group.id))) in total")
+                        Text("\(members.count) project\(members.count == 1 ? "" : "s")")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
             }
 
-            Section {
+            Section("Projects") {
                 if members.isEmpty {
-                    Text("No projects yet.").foregroundStyle(.secondary)
+                    Text("Right-click a project and choose Move to Group.")
+                        .foregroundStyle(.secondary)
                 }
                 ForEach(members) { p in
                     HStack(spacing: 8) {
                         ProjectIcon(icon: p.icon, color: p.color, size: 18)
                         Text(p.name)
                         if p.archived {
-                            Text("archived").font(.caption).foregroundStyle(.secondary)
+                            Text("Archived").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(formatDuration(p.timeSpent())).foregroundStyle(.secondary)
+                        Text(formatDuration(p.timeSpent())).monospacedDigit().foregroundStyle(.secondary)
                     }
                     .contentShape(Rectangle())
                     .onTapGesture { store.editorSelection = p.id }
                 }
-            } header: {
-                Label("Projects", systemImage: "square.stack")
-            } footer: {
-                Text("Press + with the group selected, or right-click a project > Move to Group.")
             }
 
-            Section {
+            Section("Time") {
                 LabeledContent("Today", value: formatDuration(store.groupTime(group.id, since: Calendar.current.startOfDay(for: Date()))))
                 LabeledContent("Last 7 days", value: formatDuration(store.groupTime(group.id, since: Date().addingTimeInterval(-7 * 24 * 3600))))
                 LabeledContent("Total", value: formatDuration(store.groupTime(group.id)))
-            } header: {
-                Label("Time spent (all projects)", systemImage: "clock")
             }
         }
         .formStyle(.grouped)
@@ -313,198 +304,6 @@ struct GroupDetail: View {
             // A new group: ready to type its name.
             if group.name == ProjectGroup().name { DispatchQueue.main.async { nameFocused = true } }
         }
-    }
-}
-
-struct SettingsView: View {
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage(ProjectStore.closeOthersKey) private var closeOthers = true
-    @AppStorage(RaycastScripts.enabledKey) private var raycast = true
-    @AppStorage(ProjectStore.idleMinutesKey) private var idleMinutes = 10
-    @AppStorage(ProjectStore.saveLayoutOnCloseKey) private var saveLayoutOnClose = true
-    @AppStorage(ProjectStore.menuOrderKey) private var menuOrder = "manual"
-    @State private var updateStatus: String?
-    @EnvironmentObject var store: ProjectStore
-    @State private var openAtLogin = LoginItem.isEnabled
-    @State private var backupStatus = Backups.lastBackupText()
-    @AppStorage(ClaudeApp.freshOnCloseKey) private var claudeFresh = true
-    @State private var screenNames: [String: String] = [:]
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Form {
-                Section {
-                    Toggle("Close other projects when opening one", isOn: $closeOthers)
-                    Toggle("Remember window positions when closing a project", isOn: $saveLayoutOnClose)
-                    Picker("Menu order", selection: $menuOrder) {
-                        Text("As in Edit Projects").tag("manual")
-                        Text("Most recently used").tag("recent")
-                        Text("Due soonest").tag("due")
-                    }
-                    Picker("Pause time when away for", selection: $idleMinutes) {
-                        Text("Never").tag(0)
-                        ForEach([5, 10, 15, 30], id: \.self) { Text("\($0) minutes").tag($0) }
-                    }
-                    Toggle("Start Claude on a new chat, filling the screen, when you open it yourself after a project", isOn: $claudeFresh)
-                    Toggle("Open Project Launcher at login", isOn: Binding(
-                        get: { openAtLogin },
-                        set: { LoginItem.set($0); openAtLogin = LoginItem.isEnabled }
-                    ))
-                } header: {
-                    Label("General", systemImage: "gearshape")
-                } footer: {
-                    Text("Hold Option when opening a project to keep the others open. Time stops counting while you're away and restarts when you're back.")
-                }
-
-                Section {
-                    Toggle("Raycast commands", isOn: Binding(
-                        get: { raycast },
-                        set: { raycast = $0; RaycastScripts.sync(projects: store.projects, groups: store.groups, force: true) }
-                    ))
-                    if raycast {
-                        HStack {
-                            Button("Show Folder") {
-                                RaycastScripts.sync(projects: store.projects, groups: store.groups, force: true)
-                                NSWorkspace.shared.activateFileViewerSelecting([RaycastScripts.folder])
-                            }
-                            Button("Copy Folder Path") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(RaycastScripts.folder.path, forType: .string)
-                            }
-                            Spacer()
-                        }
-                    }
-                } header: {
-                    Label("Raycast", systemImage: "magnifyingglass")
-                } footer: {
-                    Text("Search any project in Raycast to open or close it. Setup once: Raycast Settings > Extensions > + > Add Script Directory, then Cmd-Shift-G and paste the path.")
-                }
-
-                Section {
-                    ForEach(ScreenSetup.known(in: store.projects), id: \.self) { key in
-                        TextField(text: Binding(
-                            get: { screenNames[key] ?? ScreenSetup.name(key) ?? "" },
-                            set: { screenNames[key] = $0; ScreenSetup.setName($0, for: key) }
-                        ), prompt: Text(ScreenSetup.label(key))) {
-                            HStack {
-                                Button {
-                                    deleteScreenSetup(key)
-                                } label: { Image(systemName: "xmark.circle.fill") }
-                                .buttonStyle(.borderless)
-                                .foregroundStyle(.secondary)
-                                .help("Delete this screen setup and its window layouts")
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(key == ScreenSetup.activeKey() ? "Connected now" : "Screen setup")
-                                    Text(key).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                } header: {
-                    Label("Screen setups", systemImage: "display.2")
-                } footer: {
-                    Text("Each project keeps a window layout per screen setup, picked automatically when you open it. Name them (e.g. Laptop, Desk) to tell them apart.")
-                }
-
-                Section {
-                    HStack {
-                        Button("Back Up Now") {
-                            store.flushSave()
-                            Backups.make()
-                            backupStatus = Backups.lastBackupText()
-                        }
-                        Button("Show Backups") {
-                            if Backups.all().isEmpty { Backups.make() }
-                            NSWorkspace.shared.activateFileViewerSelecting([Backups.folder])
-                        }
-                        Button("Restore…") { restore() }
-                        Spacer()
-                        Text(backupStatus).font(.caption).foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Label("Backups", systemImage: "clock.arrow.circlepath")
-                } footer: {
-                    Text(Backups.isInICloud
-                         ? "Your projects, groups and time are backed up daily to iCloud Drive > Project Launcher Backups (last \(Backups.keep) kept), so they're safe if you reinstall or get a new Mac."
-                         : "Your projects, groups and time are backed up daily (last \(Backups.keep) kept). Turn on iCloud Drive to keep them off this Mac too.")
-                }
-
-                Section {
-                    HStack {
-                        Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")")
-                        Spacer()
-                        if store.updateAvailable {
-                            Button("Install Update…") { Updater.run() }
-                        } else {
-                            if let updateStatus {
-                                Text(updateStatus).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Button("Check for Updates") {
-                                updateStatus = "Checking…"
-                                Updater.checkForUpdates { available in
-                                    store.setUpdateAvailable(available)
-                                    updateStatus = available ? nil : "Up to date"
-                                }
-                            }
-                        }
-                    }
-                } header: {
-                    Label("Updates", systemImage: "arrow.down.circle")
-                } footer: {
-                    Text("Checks GitHub every 4 hours too. When there's a new version, Install Update… also appears in the menu.")
-                }
-
-                Section {
-                    HStack {
-                        Button("Show Log") {
-                            if !FileManager.default.fileExists(atPath: Log.url.path) {
-                                Log.write("Log started")
-                            }
-                            NSWorkspace.shared.activateFileViewerSelecting([Log.url])
-                        }
-                        Button("Clear Log") { Log.clear() }
-                        Spacer()
-                    }
-                } header: {
-                    Label("Troubleshooting", systemImage: "stethoscope")
-                } footer: {
-                    Text("A record of what each open and close did. Useful if something goes wrong.")
-                }
-            }
-            .formStyle(.grouped)
-            HStack {
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-            .padding()
-        }
-        .frame(width: 560, height: 720)
-    }
-
-    private func restore() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.directoryURL = Backups.folder
-        panel.prompt = "Restore"
-        panel.message = "Choose a backup to restore"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        store.restoreBackup(from: url)
-        backupStatus = Backups.lastBackupText()
-    }
-
-    /// Removes a screen setup: its name, and its window layout from every project.
-    private func deleteScreenSetup(_ key: String) {
-        let count = store.projects.filter { $0.layouts[key] != nil }.count
-        let what = count == 0 ? "No projects have a layout for it."
-            : "This removes its saved window positions from \(count) project\(count == 1 ? "" : "s")."
-        guard Alerts.confirm("Delete \(ScreenSetup.label(key))?", what, ok: "Delete") else { return }
-        var copy = store.projects
-        for i in copy.indices { copy[i].layouts[key] = nil }
-        store.projects = copy
-        ScreenSetup.forget(key)
-        screenNames[key] = nil
     }
 }
 
@@ -518,21 +317,23 @@ struct ProjectDetail: View {
     @State private var confirmReset = false
     @State private var showIconPicker = false
     @AppStorage("showAdvanced") private var showAdvanced = false
+    /// The row under the pointer, which shows its remove button.
+    @State private var hovered: String?
     @FocusState private var nameFocused: Bool
 
     var body: some View {
         Form {
             Section {
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
                     Button { showIconPicker = true } label: {
-                        ProjectIcon(icon: project.icon, color: project.color, size: 48)
+                        ProjectIcon(icon: project.icon, color: project.color, size: 40)
                     }
                     .buttonStyle(.plain)
-                    .help("Choose an icon and colour")
+                    .help("Change icon")
                     .popover(isPresented: $showIconPicker, arrowEdge: .bottom) {
                         IconPicker(icon: $project.icon, color: $project.color)
                     }
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 2) {
                         TextField("Project", text: $project.name)
                             .textFieldStyle(.plain)
                             .font(.title2.weight(.semibold))
@@ -544,7 +345,7 @@ struct ProjectDetail: View {
                         }
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
             }
 
             Section {
@@ -554,106 +355,53 @@ struct ProjectDetail: View {
                         Text(g.name).tag(UUID?.some(g.id))
                     }
                 }
-                Toggle("Archived", isOn: Binding(
-                    get: { project.archived },
-                    set: { store.setArchived(project.id, $0) }
-                ))
-                .help("Hidden from the menu and Raycast. Time still counts.")
                 Toggle("Deadline", isOn: hasDeadline)
                 if project.deadline != nil {
                     DatePicker("Due", selection: deadlineDate, displayedComponents: [.date, .hourAndMinute])
-                    Text(deadlineText(project.deadline ?? Date()).capitalizedFirst)
-                        .font(.caption).foregroundStyle(.secondary)
                 }
-            } header: {
-                Label("Details", systemImage: "info.circle")
+                Toggle(isOn: Binding(
+                    get: { project.archived },
+                    set: { store.setArchived(project.id, $0) }
+                )) {
+                    Text("Archived")
+                    Text("Hidden from the menu and Raycast.")
+                }
             }
 
-            Section {
+            Section("Files") {
+                if project.files.isEmpty {
+                    Text("Drop files here, or add the windows you have open.")
+                        .foregroundStyle(.secondary)
+                }
                 ForEach(project.files, id: \.self) { path in
-                    HStack {
-                        Image(nsImage: isCloudDocument(path)
-                              ? NSWorkspace.shared.icon(for: UTType(filenameExtension: (path as NSString).pathExtension) ?? .data)
-                              : NSWorkspace.shared.icon(forFile: expandPath(path)))
-                            .resizable()
-                            .frame(width: 18, height: 18)
-                        Text((path as NSString).lastPathComponent)
-                        if isCloudDocument(path) {
-                            Image(systemName: "cloud").foregroundStyle(.secondary)
-                                .help("Online only: opens from OneDrive/SharePoint")
-                        } else if !FileManager.default.fileExists(atPath: expandPath(path)) {
-                            Text("missing").font(.caption).foregroundStyle(.red)
-                            Button("Find…") { relink(path) }
-                                .controlSize(.small)
-                                .help("Find where this file has moved to")
-                        }
-                        Spacer()
-                        if isApp(path) || closesWholeApp(path) {
-                            Picker("On close", selection: appCloseMode(for: path)) {
-                                Text(closesWholeApp(path) ? "Quit \(appName(for: path))" : "Quit").tag("quit")
-                                Text(closesWholeApp(path) ? "Hide \(appName(for: path))" : "Hide").tag("hide")
-                                Text("Minimise").tag("minimise")
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .fixedSize()
-                            .help(closesWholeApp(path)
-                                  ? "\(appName(for: path)) can't close one file, so it quits, hides or minimises instead"
-                                  : "Quit the app, hide all its windows, or minimise just this project's window")
-                        } else if appBundleID(path) != nil {
-                            Picker("On close", selection: documentCloseMode(for: path)) {
-                                Text("Close File").tag("file")
-                                Text("Minimise").tag("minimise")
-                                Text("Quit \(appName(for: path).replacingOccurrences(of: "Microsoft ", with: ""))").tag("quit")
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .fixedSize()
-                            .help("Close just this file, minimise its window (it stays open), or close it and quit the app too (unless another open project uses it)")
-                        }
-                        Button {
-                            project.files.removeAll { $0 == path }
-                            project.hideAppsOnClose.removeAll { $0 == path }
-                            project.minimiseAppsOnClose.removeAll { $0 == path }
-                            project.quitAppsOnClose.removeAll { $0 == path }
-                        } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.borderless)
-                    }
-                    .help(path)
+                    fileRow(path)
                 }
                 HStack {
                     Button("Add Files…", action: addFiles)
-                    Button("Add Open Windows…") { store.updateFromOpenWindows(project.id) }
-                        .help("Add documents open right now and save the layout")
+                    Button("Add Open Windows") { store.updateFromOpenWindows(project.id) }
+                    Spacer()
                 }
-            } header: {
-                Label("Files", systemImage: "doc.on.doc")
-            } footer: {
-                Text("Drag files here, or use Add Files. They open in their usual app and close with the project. Apps (and MATLAB, which can't close one file) quit, hide or minimise instead.")
             }
 
-            Section {
-                TextField("https://claude.ai/chat/...", text: $project.claudeLink)
+            Section("Claude") {
+                TextField("Chat link", text: $project.claudeLink, prompt: Text("claude.ai/chat/…"))
                 if !project.claudeLink.trimmingCharacters(in: .whitespaces).isEmpty
                     && ClaudeApp.deepLink(from: project.claudeLink) == nil {
-                    Text("This doesn't look like a claude.ai chat or project link.")
+                    Text("Use a claude.ai chat or project link, not a share link.")
                         .font(.caption).foregroundStyle(.red)
                 }
-                Picker("When the project closes", selection: $project.claudeOnClose) {
-                    Text("Minimise Claude").tag("minimise")
-                    Text("Hide Claude").tag("hide")
-                    Text("Quit Claude").tag("quit")
-                    Text("Leave it").tag("leave")
+                Picker("On close", selection: $project.claudeOnClose) {
+                    Text("Minimise").tag("minimise")
+                    Text("Hide").tag("hide")
+                    Text("Quit").tag("quit")
+                    Text("Leave open").tag("leave")
                 }
-            } header: {
-                Label("Claude chat or project (optional)", systemImage: "bubble.left.and.bubble.right")
-            } footer: {
-                Text("Paste a claude.ai chat or project address. It opens in the Claude app. Share links won't work.")
             }
 
-            Section {
+            Section("Brave") {
                 if project.braveWindowNames.isEmpty {
-                    Text("No Brave windows yet.").foregroundStyle(.secondary)
+                    Text("Name a window in Brave (Window › Name Window), then add it here.")
+                        .foregroundStyle(.secondary)
                 }
                 ForEach(project.braveWindowNames, id: \.self) { name in
                     HStack {
@@ -661,12 +409,15 @@ struct ProjectDetail: View {
                         Text(name)
                         Spacer()
                         if !braveNames.isEmpty && !braveNames.contains(name) {
-                            Text("not open").font(.caption).foregroundStyle(.secondary)
+                            Text("Not open").font(.caption).foregroundStyle(.secondary)
                         }
-                        Button {
+                        removeButton(visible: hovered == "brave:" + name) {
                             project.braveWindowNames.removeAll { $0 == name }
-                        } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.borderless)
+                        }
+                    }
+                    .onHover { hovered = $0 ? "brave:" + name : (hovered == "brave:" + name ? nil : hovered) }
+                    .contextMenu {
+                        Button("Remove") { project.braveWindowNames.removeAll { $0 == name } }
                     }
                 }
                 HStack {
@@ -684,44 +435,18 @@ struct ProjectDetail: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .buttonStyle(.borderless)
-                    .help("Reload window names from Brave")
+                    .help("Refresh")
                     Spacer()
                 }
                 if let braveMessage {
                     Text(braveMessage).font(.caption).foregroundStyle(.secondary)
                 }
-            } header: {
-                Label("Brave windows", systemImage: "globe")
-            } footer: {
-                Text("Name a window in Brave with Window > Name Window. They come to the front on open and minimise on close.")
             }
 
-            Section {
+            Section("Time") {
                 LabeledContent("Today", value: formatDuration(project.timeSpent(since: Calendar.current.startOfDay(for: Date()))))
                 LabeledContent("Last 7 days", value: formatDuration(project.timeSpent(since: Date().addingTimeInterval(-7 * 24 * 3600))))
                 LabeledContent("Total", value: formatDuration(project.timeSpent()))
-            } header: {
-                Label("Time spent", systemImage: "clock")
-            } footer: {
-                Text("Counts while the project is open. Pauses when the Mac sleeps or you're away.")
-            }
-
-            Section {
-                Button {
-                    withAnimation { showAdvanced.toggle() }
-                } label: {
-                    HStack {
-                        Label("Advanced", systemImage: "slider.horizontal.3")
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .rotationEffect(.degrees(showAdvanced ? 90 : 0))
-                            .foregroundStyle(.secondary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            } footer: {
-                if !showAdvanced { Text("Backup pages, window layouts and resetting the time log.") }
             }
 
             if showAdvanced {
@@ -730,58 +455,59 @@ struct ProjectDetail: View {
                         HStack {
                             Text(url).lineLimit(1).truncationMode(.middle)
                             Spacer()
-                            Button {
+                            removeButton(visible: hovered == "url:" + url) {
                                 project.urls.removeAll { $0 == url }
-                            } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.borderless)
+                            }
                         }
+                        .onHover { hovered = $0 ? "url:" + url : (hovered == "url:" + url ? nil : hovered) }
                     }
                     HStack {
-                        TextField("https://...", text: $newURL)
+                        TextField("Page", text: $newURL, prompt: Text("https://…"))
                             .onSubmit(addURL)
                         Button("Add", action: addURL)
                             .disabled(newURL.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 } header: {
-                    Label("Backup pages (optional)", systemImage: "link")
+                    Text("Backup pages")
                 } footer: {
-                    Text("Opened in a new window if the first Brave window above has been closed.")
+                    Text("Opened in Brave if the project's first window has been closed.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
 
-                Section {
-                    if layoutKeys.isEmpty {
-                        Text("No layouts saved yet.").foregroundStyle(.secondary)
-                    }
+                Section("Window positions") {
                     ForEach(layoutKeys, id: \.self) { key in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(ScreenSetup.label(key) + (key == currentScreens ? " (connected now)" : ""))
-                                Text("\(project.layouts[key]?.count ?? 0) windows · \(key)")
+                                Text(ScreenSetup.label(key))
+                                Text("\(project.layouts[key]?.count ?? 0) windows" + (key == currentScreens ? " · Connected" : ""))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button {
-                                project.layouts[key] = nil
-                            } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.borderless)
-                            .help("Delete this layout")
+                            removeButton(visible: hovered == "layout:" + key) { project.layouts[key] = nil }
                         }
+                        .onHover { hovered = $0 ? "layout:" + key : (hovered == "layout:" + key ? nil : hovered) }
                     }
                     HStack {
-                        Button("Save Current Window Positions", action: saveLayoutNow)
+                        Button("Save Positions Now", action: saveLayoutNow)
                         if let layoutMessage {
                             Text(layoutMessage).font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                } header: {
-                    Label("Window layouts", systemImage: "rectangle.split.3x1")
-                } footer: {
-                    Text("Arrange the windows, then save. Each screen setup keeps its own layout, chosen automatically. Rename setups in Settings.")
                 }
+
                 Section {
-                    Button("Reset Time Log…", role: .destructive) { confirmReset = true }
+                    Button("Reset Time…", role: .destructive) { confirmReset = true }
                 }
             }
+
+            Section {
+                Button(showAdvanced ? "Fewer Options" : "More Options") {
+                    withAnimation { showAdvanced.toggle() }
+                }
+                .buttonStyle(.link)
+                .frame(maxWidth: .infinity)
+            }
+            .listRowBackground(Color.clear)
         }
         .formStyle(.grouped)
         // Drop files from Finder anywhere on the project to add them.
@@ -790,7 +516,7 @@ struct ProjectDetail: View {
             paths.forEach(add)
             return !paths.isEmpty
         }
-        .confirmationDialog("Reset the time log for \(project.name)?", isPresented: $confirmReset) {
+        .confirmationDialog("Reset the time for \(project.name)?", isPresented: $confirmReset) {
             Button("Reset", role: .destructive) {
                 project.timeLog = []
                 if project.activeSession != nil {
@@ -806,13 +532,117 @@ struct ProjectDetail: View {
         }
     }
 
+    // MARK: Rows
+
+    /// A file or app: its icon, name and folder, what happens to it on close,
+    /// and a remove button when the pointer is over it.
+    private func fileRow(_ path: String) -> some View {
+        let missing = !isCloudDocument(path) && !FileManager.default.fileExists(atPath: expandPath(path))
+        return HStack(spacing: 8) {
+            Image(nsImage: isCloudDocument(path)
+                  ? NSWorkspace.shared.icon(for: UTType(filenameExtension: (path as NSString).pathExtension) ?? .data)
+                  : NSWorkspace.shared.icon(forFile: expandPath(path)))
+                .resizable()
+                .frame(width: 20, height: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(displayName(path)).lineLimit(1).truncationMode(.middle)
+                Text(location(path))
+                    .font(.caption)
+                    .foregroundStyle(missing ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                    .lineLimit(1).truncationMode(.head)
+            }
+            if missing {
+                Button("Find…") { relink(path) }
+                    .controlSize(.small)
+            }
+            Spacer()
+            closeModePicker(path)
+            removeButton(visible: hovered == path) { remove(path) }
+        }
+        .help(path)
+        .onHover { hovered = $0 ? path : (hovered == path ? nil : hovered) }
+        .contextMenu {
+            if !isCloudDocument(path) && !missing {
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: expandPath(path))])
+                }
+            }
+            if missing { Button("Find…") { relink(path) } }
+            Divider()
+            Button("Remove") { remove(path) }
+        }
+    }
+
+    /// What closing the project does with this entry, as a small pop-up menu.
+    @ViewBuilder private func closeModePicker(_ path: String) -> some View {
+        if isApp(path) || closesWholeApp(path) {
+            Picker("On close", selection: appCloseMode(for: path)) {
+                Text("Minimise").tag("minimise")
+                Text("Hide").tag("hide")
+                Text("Quit").tag("quit")
+            }
+            .labelsHidden()
+            .fixedSize()
+            .help(closesWholeApp(path) ? "\(appName(for: path)) can't close one file, so the app quits, hides or minimises" : "When the project closes")
+        } else if appBundleID(path) != nil {
+            Picker("On close", selection: documentCloseMode(for: path)) {
+                Text("Close").tag("file")
+                Text("Minimise").tag("minimise")
+                Text("Quit \(appName(for: path).replacingOccurrences(of: "Microsoft ", with: ""))").tag("quit")
+            }
+            .labelsHidden()
+            .fixedSize()
+            .help("When the project closes")
+        }
+    }
+
+    private func removeButton(visible: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: "minus.circle.fill") }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .opacity(visible ? 1 : 0)
+            .help("Remove")
+    }
+
+    private func remove(_ path: String) {
+        project.files.removeAll { $0 == path }
+        project.hideAppsOnClose.removeAll { $0 == path }
+        project.minimiseAppsOnClose.removeAll { $0 == path }
+        project.quitAppsOnClose.removeAll { $0 == path }
+    }
+
+    /// "Case Study Paper.docx", or "Word" for an app.
+    private func displayName(_ path: String) -> String {
+        let name = (path as NSString).lastPathComponent
+        return isApp(path) ? (name as NSString).deletingPathExtension : name
+    }
+
+    /// Where it is, kept short: "Application", "OneDrive (online)", "Missing", or its folder.
+    private func location(_ path: String) -> String {
+        if isCloudDocument(path) { return "Online" }
+        if !FileManager.default.fileExists(atPath: expandPath(path)) { return "Missing" }
+        if isApp(path) { return "App" }
+        var folder = ((path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath
+        if let range = folder.range(of: "~/Library/CloudStorage/OneDrive-") {
+            // "~/Library/CloudStorage/OneDrive-Uni/Year 4/..." -> "OneDrive › Year 4 › ..."
+            let rest = folder[range.upperBound...].split(separator: "/").dropFirst()
+            folder = (["OneDrive"] + rest.map(String.init)).joined(separator: " › ")
+        } else if folder.hasPrefix("~/Library/Mobile Documents/com~apple~CloudDocs") {
+            let rest = folder.dropFirst("~/Library/Mobile Documents/com~apple~CloudDocs".count).split(separator: "/")
+            folder = (["iCloud Drive"] + rest.map(String.init)).joined(separator: " › ")
+        } else {
+            folder = folder.split(separator: "/").map(String.init).joined(separator: " › ")
+        }
+        return folder
+    }
+
     /// e.g. "Radiation · Open now · 1h 20m today · due in 3 days"
     private var subtitle: String {
         var parts: [String] = []
         if let g = store.group(of: project) { parts.append(g.name) }
         if project.archived { parts.append("Archived") }
         if store.projects.first(where: { $0.id == project.id }).map(store.isOpen) == true {
-            parts.append(store.isPaused(project) ? "Open, paused while you're away" : "Open now")
+            parts.append(store.isPaused(project) ? "Paused" : "Open")
         }
         let today = project.timeSpent(since: Calendar.current.startOfDay(for: Date()))
         if today >= 60 { parts.append("\(formatDuration(today)) today") }
