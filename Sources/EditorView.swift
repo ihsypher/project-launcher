@@ -334,7 +334,9 @@ struct ProjectDetail: View {
     @EnvironmentObject var store: ProjectStore
     @Binding var project: Project
     @State private var newURL = ""
-    @State private var braveNames: [String] = []
+    @State private var braveNames: [String] = ProjectDetail.lastBraveNames
+    /// Brave's window names from the last time they were asked, shown straight away next time.
+    @MainActor private static var lastBraveNames: [String] = []
     @State private var braveMessage: String?
     @State private var layoutMessage: String?
     @State private var confirmReset = false
@@ -627,7 +629,7 @@ struct ProjectDetail: View {
                     : appURL.map { (FileManager.default.displayName(atPath: $0.path) as NSString).deletingPathExtension
                         .replacingOccurrences(of: "Microsoft ", with: "") } ?? id
                 groups.append(AppGroup(id: id, name: name.hasPrefix("MATLAB") ? "MATLAB" : name,
-                                       icon: appURL.map { NSWorkspace.shared.icon(forFile: $0.path) }, paths: [path]))
+                                       icon: appURL.map { FileIcons.icon(for: $0.path) }, paths: [path]))
             }
         }
         return groups
@@ -654,9 +656,7 @@ struct ProjectDetail: View {
     private func fileRow(_ path: String) -> some View {
         let missing = !isCloudDocument(path) && !FileManager.default.fileExists(atPath: expandPath(path))
         return HStack(spacing: 8) {
-            Image(nsImage: isCloudDocument(path)
-                  ? NSWorkspace.shared.icon(for: UTType(filenameExtension: (path as NSString).pathExtension) ?? .data)
-                  : NSWorkspace.shared.icon(forFile: expandPath(path)))
+            Image(nsImage: FileIcons.icon(for: path))
                 .resizable()
                 .frame(width: 20, height: 20)
             VStack(alignment: .leading, spacing: 1) {
@@ -860,10 +860,19 @@ struct ProjectDetail: View {
         )
     }
 
+    /// Asks Brave for its window names in the background, so showing a project never waits on Brave.
     private func refreshBraveWindows() {
-        let result = Brave.windowNames()
-        braveNames = result.names
-        braveMessage = result.error
+        guard Brave.isRunning else {
+            braveNames = []
+            braveMessage = "Brave isn't open. Open it, then press refresh."
+            return
+        }
+        Brave.windowNamesInBackground { names in
+            let sorted = names.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            ProjectDetail.lastBraveNames = sorted
+            braveNames = sorted
+            braveMessage = nil
+        }
     }
 
     private func addFiles() {
@@ -939,4 +948,19 @@ struct ProjectDetail: View {
 
 extension String {
     var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
+}
+
+/// File and app icons, looked up once: asking macOS for an icon on every redraw made the editor slow.
+@MainActor
+enum FileIcons {
+    private static var cache: [String: NSImage] = [:]
+
+    static func icon(for path: String) -> NSImage {
+        if let hit = cache[path] { return hit }
+        let image = isCloudDocument(path)
+            ? NSWorkspace.shared.icon(for: UTType(filenameExtension: (path as NSString).pathExtension) ?? .data)
+            : NSWorkspace.shared.icon(forFile: expandPath(path))
+        cache[path] = image
+        return image
+    }
 }
