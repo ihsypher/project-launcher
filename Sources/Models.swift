@@ -77,6 +77,8 @@ struct Project: Codable, Identifiable, Hashable {
     var claudeOnClose: String = "minimise"
     /// The Claude chat's name, as Claude showed it last ("Lab 3 report").
     var claudeTitle: String? = nil
+    /// MATLAB's current folder when the project was last captured or closed; MATLAB starts there.
+    var matlabFolder: String? = nil
     /// Optional due date, shown as a countdown in the menu.
     var deadline: Date? = nil
     /// Saved window positions, one layout per screen setup (see ScreenSetup).
@@ -89,7 +91,7 @@ struct Project: Codable, Identifiable, Hashable {
     var archived: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case id, name, groupID, files, urls, braveWindowNames, icon, color, hideAppsOnClose, minimiseAppsOnClose, quitAppsOnClose, claudeLink, claudeOnClose, claudeTitle
+        case id, name, groupID, files, urls, braveWindowNames, icon, color, hideAppsOnClose, minimiseAppsOnClose, quitAppsOnClose, claudeLink, claudeOnClose, claudeTitle, matlabFolder
         case deadline, layouts, timeLog, activeSession, archived
         case legacyParentID = "parentID"
     }
@@ -123,6 +125,10 @@ extension Project {
         claudeLink = try c.decodeIfPresent(String.self, forKey: .claudeLink) ?? ""
         claudeOnClose = try c.decodeIfPresent(String.self, forKey: .claudeOnClose) ?? "minimise"
         claudeTitle = try c.decodeIfPresent(String.self, forKey: .claudeTitle)
+        matlabFolder = try c.decodeIfPresent(String.self, forKey: .matlabFolder)
+        // Older versions could add the same app twice.
+        var seen: Set<String> = []
+        files = files.filter { seen.insert($0).inserted }
         deadline = try c.decodeIfPresent(Date.self, forKey: .deadline)
         layouts = try c.decodeIfPresent([String: [SavedFrame]].self, forKey: .layouts) ?? [:]
         timeLog = try c.decodeIfPresent([WorkSession].self, forKey: .timeLog) ?? []
@@ -263,6 +269,13 @@ final class ProjectStore: ObservableObject {
         update(id) { $0.claudeTitle = title }
     }
 
+    /// Saves MATLAB's current folder if the project has MATLAB and it's running.
+    func noteMatlabFolder(_ id: UUID) {
+        guard let p = projects.first(where: { $0.id == id }), p.files.contains(where: MATLAB.isEntry),
+              let folder = MATLAB.currentFolder(), folder != p.matlabFolder else { return }
+        update(id) { $0.matlabFolder = folder }
+    }
+
     /// `next`: the project about to open instead, whose apps, files and windows are left alone.
     func close(_ p: Project, keepingFor next: Project? = nil) {
         problems[p.id] = nil
@@ -273,6 +286,7 @@ final class ProjectStore: ObservableObject {
             saveLayoutOnClose(p)
         }
         noteClaudeTitle(p.id)
+        noteMatlabFolder(p.id)
         Launcher.close(p, keepRunning: keep, keeping: next)
         openIDs.remove(p.id)
         endSession(p.id)
@@ -586,8 +600,9 @@ final class ProjectStore: ObservableObject {
         }
         guard let choice = Alerts.newProject(suggestedName: p.name, groups: groups, apps: apps) else { return }
         p.name = choice.name
-        p.files.append(contentsOf: choice.apps)
+        p.files.append(contentsOf: choice.apps.filter { !p.files.contains($0) })
         p.minimiseAppsOnClose.append(contentsOf: choice.apps)
+        if p.files.contains(where: MATLAB.isEntry) { p.matlabFolder = MATLAB.currentFolder() }
         switch choice.group {
         case .none: break
         case .existing(let id): p.groupID = id
@@ -646,7 +661,8 @@ final class ProjectStore: ObservableObject {
 
         Log.write("UPDATE \(p.name): added \(newFiles) apps=\(chosenApps) brave=\(brave ?? "-") claude=\(claude ?? "-")")
         update(id) { q in
-            q.files.append(contentsOf: newFiles + chosenApps)
+            for f in newFiles + chosenApps where !q.files.contains(f) { q.files.append(f) }
+            if q.files.contains(where: MATLAB.isEntry), let folder = MATLAB.currentFolder() { q.matlabFolder = folder }
             q.minimiseAppsOnClose.append(contentsOf: chosenApps)
             if let brave { q.braveWindowNames.append(brave) }
             if let chat { q.claudeLink = chat.link; q.claudeTitle = chat.title }

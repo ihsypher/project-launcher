@@ -76,6 +76,14 @@ enum Launcher {
                    let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
                     NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
                 }
+            } else if MATLAB.isEntry(path), let folder = p.matlabFolder,
+                      NSRunningApplication.runningApplications(withBundleIdentifier: MATLAB.bundleID).isEmpty,
+                      FileManager.default.fileExists(atPath: full) {
+                // Start MATLAB in the project's folder.
+                let config = NSWorkspace.OpenConfiguration()
+                config.arguments = ["-sd", expandPath(folder)]
+                Log.write("  open MATLAB in \(folder)")
+                NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: full), configuration: config)
             } else if FileManager.default.fileExists(atPath: full) {
                 NSWorkspace.shared.open(URL(fileURLWithPath: full))
             } else {
@@ -202,6 +210,31 @@ enum Launcher {
 }
 
 // MARK: - Claude desktop app (via claude:// links)
+
+@MainActor
+enum MATLAB {
+    static let bundleID = "com.mathworks.matlab"
+
+    /// Whether a project entry is the MATLAB app.
+    static func isEntry(_ path: String) -> Bool {
+        path.hasSuffix(".app") && appBundleID(path) == bundleID
+    }
+
+    /// MATLAB's current folder: the working folder of its engine process (MATLAB changes it
+    /// with cd). The launcher process stays in "/", so that one is skipped.
+    static func currentFolder() -> String? {
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) {
+            var info = proc_vnodepathinfo()
+            let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+            guard proc_pidinfo(app.processIdentifier, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { continue }
+            let path = withUnsafePointer(to: info.pvi_cdir.vip_path) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+            }
+            if !path.isEmpty && path != "/" { return (path as NSString).abbreviatingWithTildeInPath }
+        }
+        return nil
+    }
+}
 
 @MainActor
 enum ClaudeApp {

@@ -426,14 +426,51 @@ private struct FitWindow: NSViewRepresentable {
 
     func updateNSView(_ view: NSView, context: Context) {
         _ = token
-        DispatchQueue.main.async {
-            guard let window = view.window, let content = window.contentView else { return }
+        DispatchQueue.main.async { context.coordinator.attach(view.window) }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// Sizes the panel to its content and pins its top edge under the menu bar. macOS resizes
+    /// the panel from the bottom when it reopens, which left it hanging part way down the screen.
+    @MainActor
+    final class Coordinator {
+        private weak var window: NSWindow?
+        private var observers: [NSObjectProtocol] = []
+
+        func attach(_ window: NSWindow?) {
+            guard let window else { return }
+            if window !== self.window {
+                observers.forEach(NotificationCenter.default.removeObserver)
+                self.window = window
+                observers = [NSWindow.didResizeNotification, NSWindow.didMoveNotification, NSWindow.didBecomeKeyNotification].map {
+                    NotificationCenter.default.addObserver(forName: $0, object: window, queue: .main) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.fit() }
+                    }
+                }
+            }
+            fit()
+        }
+
+        private func fit() {
+            guard let window, let content = window.contentView, let screen = window.screen ?? NSScreen.main else { return }
             let height = content.fittingSize.height
-            guard height > 0, abs(window.frame.height - height) > 0.5 else { return }
+            guard height > 0 else { return }
             var frame = window.frame
-            frame.origin.y += frame.height - height
             frame.size.height = height
+            frame.origin.y = menuBarBottom(on: screen) - height
+            guard abs(frame.origin.y - window.frame.origin.y) > 0.5 || abs(frame.height - window.frame.height) > 0.5 else { return }
             window.setFrame(frame, display: true)
         }
+
+        /// The bottom of the menu bar on this screen.
+        private func menuBarBottom(on screen: NSScreen) -> CGFloat {
+            let bar = NSApp.windows.first {
+                String(describing: type(of: $0)).contains("StatusBarWindow") && screen.frame.intersects($0.frame)
+            }
+            return bar?.frame.minY ?? screen.visibleFrame.maxY
+        }
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
     }
 }

@@ -407,7 +407,7 @@ struct ProjectDetail: View {
                 }
                 let groups = filesByApp
                 ForEach(groups, id: \.id) { group in
-                    if groups.count > 1 {
+                    if groups.count > 1 && group.paths.count > 1 {
                         HStack(spacing: 6) {
                             if let icon = group.icon {
                                 Image(nsImage: icon).resizable().frame(width: 16, height: 16)
@@ -415,9 +415,6 @@ struct ProjectDetail: View {
                             Text(group.name)
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.secondary)
-                            Text("\(group.paths.count)")
-                                .font(.system(size: 11)).monospacedDigit()
-                                .foregroundStyle(.tertiary)
                         }
                         .padding(.top, group.id == groups.first?.id ? 0 : 6)
                     }
@@ -691,27 +688,32 @@ struct ProjectDetail: View {
         }
     }
 
-    /// What closing the project does with this entry, as a small pop-up menu.
+    /// What closing the project does with this entry, as quiet grey text that opens a menu.
     @ViewBuilder private func closeModePicker(_ path: String) -> some View {
         if isApp(path) || closesWholeApp(path) {
-            Picker("On close", selection: appCloseMode(for: path)) {
-                Text("Minimise").tag("minimise")
-                Text("Hide").tag("hide")
-                Text("Quit").tag("quit")
-            }
-            .labelsHidden()
-            .fixedSize()
-            .help(closesWholeApp(path) ? "\(appName(for: path)) can't close one file, so the app quits, hides or minimises" : "When the project closes")
+            quietPicker(appCloseMode(for: path), [("minimise", "Minimise"), ("hide", "Hide"), ("quit", "Quit")],
+                        help: closesWholeApp(path) ? "\(appName(for: path)) can't close one file, so the app quits, hides or minimises" : "When the project closes")
         } else if appBundleID(path) != nil {
-            Picker("On close", selection: documentCloseMode(for: path)) {
-                Text("Close").tag("file")
-                Text("Minimise").tag("minimise")
-                Text("Quit \(appName(for: path).replacingOccurrences(of: "Microsoft ", with: ""))").tag("quit")
-            }
-            .labelsHidden()
-            .fixedSize()
-            .help("When the project closes")
+            quietPicker(documentCloseMode(for: path), [("minimise", "Minimise"), ("file", "Close"), ("quit", "Quit")],
+                        help: "When the project closes")
         }
+    }
+
+    private func quietPicker(_ selection: Binding<String>, _ options: [(tag: String, label: String)], help: String) -> some View {
+        Menu {
+            Picker("On close", selection: selection) {
+                ForEach(options, id: \.tag) { Text($0.label).tag($0.tag) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Text(options.first { $0.tag == selection.wrappedValue }?.label ?? "")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .foregroundStyle(.secondary)
+        .font(.callout)
+        .help(help)
     }
 
     private func removeButton(visible: Bool, _ action: @escaping () -> Void) -> some View {
@@ -739,6 +741,9 @@ struct ProjectDetail: View {
     private func location(_ path: String) -> String {
         if isCloudDocument(path) { return "Online" }
         if !FileManager.default.fileExists(atPath: expandPath(path)) { return "Missing" }
+        if MATLAB.isEntry(path), let folder = project.matlabFolder {
+            return "Starts in " + (folder as NSString).lastPathComponent
+        }
         if isApp(path) { return "App" }
         var folder = ((path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath
         if let range = folder.range(of: "~/Library/CloudStorage/OneDrive-") {

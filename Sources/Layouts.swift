@@ -532,6 +532,8 @@ enum Capture {
             // Folders aren't documents (Terminal reports its current folder as one), but
             // document packages like .pages or .key are.
             if isFolder.boolValue && !NSWorkspace.shared.isFilePackage(atPath: resolved) { return }
+            // An app found by its window title ("MATLAB R2025b") is added as an app, not a document.
+            if resolved.hasSuffix(".app") { return }
             let short = (resolved as NSString).abbreviatingWithTildeInPath
             if !paths.contains(short) { paths.append(short) }
         }
