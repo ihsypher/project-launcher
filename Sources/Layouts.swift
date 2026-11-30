@@ -445,8 +445,11 @@ enum AppWindows {
     }
 
     /// The windows a project uses: the one it saved a position for, or else every window
-    /// (it can't tell which one is the project's).
+    /// (it can't tell which one is the project's). For MATLAB, always every window.
     static func projectWindows(_ bundleID: String, path: String, in p: Project) -> [AXUIElement] {
+        // MATLAB's figures and editor windows all belong to the project's work, not just the
+        // main window it saved a position for.
+        if bundleID == MATLAB.bundleID { return all(bundleID) }
         if let saved = identity(of: path, in: p) { return find(bundleID, saved, fallback: false).map { [$0] } ?? [] }
         return all(bundleID)
     }

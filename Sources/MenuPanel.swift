@@ -31,7 +31,9 @@ struct MenuPanel: View {
         .padding(8)
         .frame(width: 320, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
-        .background(FitWindow(token: sizeToken))
+        // The content's own height, measured here: macOS reports 0 for the window's content,
+        // so the window used to keep its old height (and hang below the menu bar) after shrinking.
+        .background(GeometryReader { geo in FitWindow(height: geo.size.height) })
         .onAppear {
             query = ""
             selection = nil
@@ -146,10 +148,6 @@ struct MenuPanel: View {
     // MARK: What's shown
 
     /// Changes whenever the panel's height might, so its window is refitted.
-    private var sizeToken: String {
-        "\(showSearch)|\(query)|\(openProjects.count)|\(store.problems.count)|\(store.projects.count)|\(store.groups.count)|\(store.updateAvailable)"
-    }
-
     private struct Section { var title: String; var projects: [Project] }
 
     private var openProjects: [Project] { store.projects.filter { store.isOpen($0) } }
@@ -420,13 +418,28 @@ private struct FooterButton: View {
 /// Keeps the panel's window exactly as tall as its content, with its top edge where it is,
 /// so turning the search box off (or a project closing) doesn't leave empty space.
 private struct FitWindow: NSViewRepresentable {
-    let token: String
+    let height: CGFloat
 
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeNSView(context: Context) -> NSView {
+        let view = WindowWatcher()
+        view.coordinator = context.coordinator
+        return view
+    }
 
     func updateNSView(_ view: NSView, context: Context) {
-        _ = token
+        context.coordinator.height = height
         DispatchQueue.main.async { context.coordinator.attach(view.window) }
+    }
+
+    /// Tells the coordinator whenever the panel's window appears or is replaced: macOS can
+    /// give the menu a new window when it reopens, which the old observers never saw.
+    final class WindowWatcher: NSView {
+        weak var coordinator: Coordinator?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let window = self.window
+            DispatchQueue.main.async { [weak self] in self?.coordinator?.attach(window) }
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -436,6 +449,7 @@ private struct FitWindow: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         private weak var window: NSWindow?
+        var height: CGFloat = 0
         private var observers: [NSObjectProtocol] = []
 
         func attach(_ window: NSWindow?) {
@@ -443,23 +457,33 @@ private struct FitWindow: NSViewRepresentable {
             if window !== self.window {
                 observers.forEach(NotificationCenter.default.removeObserver)
                 self.window = window
-                observers = [NSWindow.didResizeNotification, NSWindow.didMoveNotification, NSWindow.didBecomeKeyNotification].map {
+                observers = [NSWindow.didResizeNotification, NSWindow.didMoveNotification, NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification].map {
                     NotificationCenter.default.addObserver(forName: $0, object: window, queue: .main) { [weak self] _ in
                         MainActor.assumeIsolated { self?.fit() }
                     }
                 }
             }
             fit()
+            // The menu settles its own size just after opening; check again once it has.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.fit() }
         }
 
         private func fit() {
             guard let window, let content = window.contentView, let screen = window.screen ?? NSScreen.main else { return }
-            let height = content.fittingSize.height
+            _ = content
+            if UserDefaults.standard.bool(forKey: "debugPanel") {
+                Log.write(String(format: "panel fit: window %d frame y=%.0f h=%.0f top=%.0f fitting=%.0f bar=%.0f screen=%@ visible=%d",
+                                 window.windowNumber, window.frame.minY, window.frame.height, window.frame.maxY, height,
+                                 menuBarBottom(on: screen), screen.localizedName, window.isVisible ? 1 : 0))
+            }
             guard height > 0 else { return }
             var frame = window.frame
             frame.size.height = height
             frame.origin.y = menuBarBottom(on: screen) - height
             guard abs(frame.origin.y - window.frame.origin.y) > 0.5 || abs(frame.height - window.frame.height) > 0.5 else { return }
+            if abs(frame.origin.y - window.frame.origin.y) > 20 {
+                Log.write(String(format: "panel moved back under the menu bar (top was %.0f, now %.0f)", window.frame.maxY, frame.maxY))
+            }
             window.setFrame(frame, display: true)
         }
 

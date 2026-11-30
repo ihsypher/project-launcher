@@ -7,6 +7,9 @@ struct EditorView: View {
     /// Project or group waiting for "Delete?" to be confirmed.
     @State private var pendingDelete: UUID?
     @State private var search = ""
+    /// The sidebar's highlight. It changes at once; the page follows a moment later, so a click
+    /// shows straight away instead of waiting for the page to be laid out.
+    @State private var listSelection: UUID?
 
     private func matches(_ p: Project) -> Bool {
         search.isEmpty || p.name.localizedCaseInsensitiveContains(search)
@@ -14,7 +17,7 @@ struct EditorView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $store.editorSelection) {
+            List(selection: $listSelection) {
                 ForEach(store.activeProjects(in: nil).filter(matches)) { p in
                     projectRow(p)
                 }
@@ -68,9 +71,11 @@ struct EditorView: View {
                 .padding(8)
             }
         } detail: {
-            if let id = store.editorSelection, store.projects.contains(where: { $0.id == id }) {
+            if UserDefaults.standard.bool(forKey: "debugBlankDetail") {
+                Text(store.editorSelection?.uuidString ?? "")
+            } else if let id = store.editorSelection, store.projects.contains(where: { $0.id == id }) {
+                // Not rebuilt for each project (no .id): switching just swaps the contents, which is quicker.
                 ProjectDetail(project: binding(for: id))
-                    .id(id)
             } else if let id = store.editorSelection, store.groups.contains(where: { $0.id == id }) {
                 GroupDetail(group: groupBinding(for: id))
                     .id(id)
@@ -79,6 +84,14 @@ struct EditorView: View {
                     .font(.title3)
                     .foregroundStyle(.tertiary)
             }
+        }
+        .onAppear { listSelection = store.editorSelection }
+        .onChange(of: listSelection) { id in
+            guard id != store.editorSelection else { return }
+            DispatchQueue.main.async { store.editorSelection = id }
+        }
+        .onChange(of: store.editorSelection) { id in
+            if listSelection != id { listSelection = id }
         }
         .confirmationDialog(deleteTitle, isPresented: Binding(
             get: { pendingDelete != nil },
@@ -343,13 +356,11 @@ struct ProjectDetail: View {
     @State private var showIconPicker = false
     @AppStorage("showAdvanced") private var showAdvanced = false
     @State private var editingClaudeLink = false
-    /// The row under the pointer, which shows its remove button.
-    @State private var hovered: String?
     @FocusState private var nameFocused: Bool
 
     var body: some View {
-        Form {
-            Section {
+        Page {
+            Card {
                 HStack(spacing: 12) {
                     Button { showIconPicker = true } label: {
                         ProjectIcon(icon: project.icon, color: project.color, size: 40)
@@ -382,27 +393,28 @@ struct ProjectDetail: View {
                 .padding(.vertical, 2)
             }
 
-            Section {
-                Picker("Group", selection: $project.groupID) {
-                    Text("None").tag(UUID?.none)
-                    ForEach(store.groups) { g in
-                        Text(g.name).tag(UUID?.some(g.id))
+            Card {
+                Row("Group") {
+                    Picker("Group", selection: $project.groupID) {
+                        Text("None").tag(UUID?.none)
+                        ForEach(store.groups) { g in
+                            Text(g.name).tag(UUID?.some(g.id))
+                        }
                     }
                 }
-                Toggle("Deadline", isOn: hasDeadline)
+                SwitchRow("Deadline", isOn: hasDeadline)
                 if project.deadline != nil {
-                    DatePicker("Due", selection: deadlineDate, displayedComponents: [.date, .hourAndMinute])
+                    Row("Due") {
+                        DatePicker("Due", selection: deadlineDate, displayedComponents: [.date, .hourAndMinute])
+                    }
                 }
-                Toggle(isOn: Binding(
+                SwitchRow("Archived", "Hidden from the menu and Raycast.", isOn: Binding(
                     get: { project.archived },
                     set: { store.setArchived(project.id, $0) }
-                )) {
-                    Text("Archived")
-                    Text("Hidden from the menu and Raycast.")
-                }
+                ))
             }
 
-            Section("Files") {
+            Card("Files") {
                 if project.files.isEmpty {
                     Text("Drop files here, or add the windows you have open.")
                         .foregroundStyle(.secondary)
@@ -431,10 +443,10 @@ struct ProjectDetail: View {
                 }
             }
 
-            Section("Claude") {
+            Card("Claude") {
                 let hasLink = !project.claudeLink.trimmingCharacters(in: .whitespaces).isEmpty
                 if hasLink && !editingClaudeLink {
-                    LabeledContent("Chat") {
+                    Row("Chat") {
                         HStack(spacing: 8) {
                             Text(project.claudeTitle ?? "Name shows after the project next opens")
                                 .foregroundStyle(project.claudeTitle == nil ? .secondary : .primary)
@@ -449,6 +461,7 @@ struct ProjectDetail: View {
                         get: { project.claudeLink },
                         set: { project.claudeLink = $0; project.claudeTitle = nil }
                     ), prompt: Text("Paste a claude.ai chat link"))
+                    .textFieldStyle(.roundedBorder)
                     .onSubmit { editingClaudeLink = false }
                     if hasLink && ClaudeApp.deepLink(from: project.claudeLink) == nil {
                         Text("Use a claude.ai chat or project link, not a share link.")
@@ -470,15 +483,17 @@ struct ProjectDetail: View {
                         Spacer()
                     }
                 }
-                Picker("On close", selection: $project.claudeOnClose) {
-                    Text("Minimise").tag("minimise")
-                    Text("Hide").tag("hide")
-                    Text("Quit").tag("quit")
-                    Text("Leave open").tag("leave")
+                Row("On close") {
+                    Picker("On close", selection: $project.claudeOnClose) {
+                        Text("Minimise").tag("minimise")
+                        Text("Hide").tag("hide")
+                        Text("Quit").tag("quit")
+                        Text("Leave open").tag("leave")
+                    }
                 }
             }
 
-            Section("Brave") {
+            Card("Brave") {
                 if project.braveWindowNames.isEmpty {
                     Text("Name a window in Brave (Window › Name Window), then add it here.")
                         .foregroundStyle(.secondary)
@@ -491,11 +506,11 @@ struct ProjectDetail: View {
                         if !braveNames.isEmpty && !braveNames.contains(name) {
                             Text("Not open").font(.caption).foregroundStyle(.secondary)
                         }
-                        removeButton(visible: hovered == "brave:" + name) {
+                        RemoveButton {
                             project.braveWindowNames.removeAll { $0 == name }
                         }
                     }
-                    .onHover { hovered = $0 ? "brave:" + name : (hovered == "brave:" + name ? nil : hovered) }
+                    .modifier(HoverReveal())
                     .contextMenu {
                         Button("Remove") { project.braveWindowNames.removeAll { $0 == name } }
                     }
@@ -523,38 +538,34 @@ struct ProjectDetail: View {
                 }
             }
 
-            Section("Time") {
-                LabeledContent("Today", value: formatDuration(project.timeSpent(since: Calendar.current.startOfDay(for: Date()))))
-                LabeledContent("Last 7 days", value: formatDuration(project.timeSpent(since: Date().addingTimeInterval(-7 * 24 * 3600))))
-                LabeledContent("Total", value: formatDuration(project.timeSpent()))
+            Card("Time") {
+                Row("Today", formatDuration(project.timeSpent(since: Calendar.current.startOfDay(for: Date()))))
+                Row("Last 7 days", formatDuration(project.timeSpent(since: Date().addingTimeInterval(-7 * 24 * 3600))))
+                Row("Total", formatDuration(project.timeSpent()))
             }
 
             if showAdvanced {
-                Section {
+                Card("Backup pages", footer: "Opened in Brave if the project's first window has been closed.") {
                     ForEach(project.urls, id: \.self) { url in
                         HStack {
                             Text(url).lineLimit(1).truncationMode(.middle)
                             Spacer()
-                            removeButton(visible: hovered == "url:" + url) {
+                            RemoveButton {
                                 project.urls.removeAll { $0 == url }
                             }
                         }
-                        .onHover { hovered = $0 ? "url:" + url : (hovered == "url:" + url ? nil : hovered) }
+                        .modifier(HoverReveal())
                     }
                     HStack {
                         TextField("Page", text: $newURL, prompt: Text("https://…"))
+                            .textFieldStyle(.roundedBorder)
                             .onSubmit(addURL)
                         Button("Add", action: addURL)
                             .disabled(newURL.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-                } header: {
-                    Text("Backup pages")
-                } footer: {
-                    Text("Opened in Brave if the project's first window has been closed.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
 
-                Section("Window positions") {
+                Card("Window positions") {
                     ForEach(layoutKeys, id: \.self) { key in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -563,9 +574,9 @@ struct ProjectDetail: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            removeButton(visible: hovered == "layout:" + key) { project.layouts[key] = nil }
+                            RemoveButton { project.layouts[key] = nil }
                         }
-                        .onHover { hovered = $0 ? "layout:" + key : (hovered == "layout:" + key ? nil : hovered) }
+                        .modifier(HoverReveal())
                     }
                     HStack {
                         Button("Save Positions Now", action: saveLayoutNow)
@@ -575,21 +586,17 @@ struct ProjectDetail: View {
                     }
                 }
 
-                Section {
+                Card {
                     Button("Reset Time…", role: .destructive) { confirmReset = true }
                 }
             }
 
-            Section {
-                Button(showAdvanced ? "Fewer Options" : "More Options") {
-                    withAnimation { showAdvanced.toggle() }
-                }
-                .buttonStyle(.link)
-                .frame(maxWidth: .infinity)
+            Button(showAdvanced ? "Fewer Options" : "More Options") {
+                showAdvanced.toggle()
             }
-            .listRowBackground(Color.clear)
+            .buttonStyle(.link)
+            .frame(maxWidth: .infinity)
         }
-        .formStyle(.grouped)
         // Drop files from Finder anywhere on the project to add them.
         .dropDestination(for: URL.self) { urls, _ in
             let paths = urls.filter(\.isFileURL).map { ($0.path as NSString).abbreviatingWithTildeInPath }
@@ -604,11 +611,15 @@ struct ProjectDetail: View {
                 }
             }
         }
-        .onAppear {
-            // After the project shows: asking Brave takes a moment.
-            DispatchQueue.main.async { refreshBraveWindows() }
-            // A new project: ready to type its name.
-            if project.name == Project().name { DispatchQueue.main.async { nameFocused = true } }
+        .onAppear(perform: showing)
+        .onChange(of: project.id) { _ in
+            // Another project in the same view: start it fresh.
+            newURL = ""
+            layoutMessage = nil
+            editingClaudeLink = false
+            showIconPicker = false
+            confirmReset = false
+            showing()
         }
     }
 
@@ -638,6 +649,13 @@ struct ProjectDetail: View {
     /// The app a file opens in: the app itself for a .app, its default app, or for a missing
     /// file the app that opens its kind of file.
     private func owningApp(_ path: String) -> (id: String, url: URL?) {
+        if let hit = FileIcons.owners[path] { return hit }
+        let result = lookUpOwningApp(path)
+        FileIcons.owners[path] = result
+        return result
+    }
+
+    private func lookUpOwningApp(_ path: String) -> (id: String, url: URL?) {
         if let id = appBundleID(path) {
             return (id, NSWorkspace.shared.urlForApplication(withBundleIdentifier: id))
         }
@@ -672,10 +690,10 @@ struct ProjectDetail: View {
             }
             Spacer()
             closeModePicker(path)
-            removeButton(visible: hovered == path) { remove(path) }
+            RemoveButton { remove(path) }
         }
         .help(path)
-        .onHover { hovered = $0 ? path : (hovered == path ? nil : hovered) }
+        .modifier(HoverReveal())
         .contextMenu {
             if !isCloudDocument(path) && !missing {
                 Button("Show in Finder") {
@@ -714,14 +732,6 @@ struct ProjectDetail: View {
         .foregroundStyle(.secondary)
         .font(.callout)
         .help(help)
-    }
-
-    private func removeButton(visible: Bool, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: "minus.circle.fill") }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .opacity(visible ? 1 : 0)
-            .help("Remove")
     }
 
     private func remove(_ path: String) {
@@ -860,6 +870,13 @@ struct ProjectDetail: View {
         )
     }
 
+    private func showing() {
+        // After the project shows: asking Brave takes a moment.
+        DispatchQueue.main.async { refreshBraveWindows() }
+        // A new project: ready to type its name.
+        if project.name == Project().name { DispatchQueue.main.async { nameFocused = true } }
+    }
+
     /// Asks Brave for its window names in the background, so showing a project never waits on Brave.
     private func refreshBraveWindows() {
         guard Brave.isRunning else {
@@ -954,6 +971,8 @@ extension String {
 @MainActor
 enum FileIcons {
     private static var cache: [String: NSImage] = [:]
+    /// The app each file opens in, for grouping the Files list.
+    static var owners: [String: (id: String, url: URL?)] = [:]
 
     static func icon(for path: String) -> NSImage {
         if let hit = cache[path] { return hit }
@@ -962,5 +981,151 @@ enum FileIcons {
             : NSWorkspace.shared.icon(forFile: expandPath(path))
         cache[path] = image
         return image
+    }
+}
+
+// MARK: - Page layout
+
+/// The project page's layout: the look of a grouped Form, drawn as one plain view.
+/// A Form builds a table with a separate view per row, which made switching projects lag.
+struct Page<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) { content }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// A rounded box of rows with lines between them, with an optional title above and note below.
+struct Card<Content: View>: View {
+    var title: String?
+    var footer: String?
+    @ViewBuilder var content: Content
+
+    init(_ title: String? = nil, footer: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.footer = footer
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let title {
+                Text(title).font(.headline).padding(.leading, 10)
+            }
+            _VariadicView.Tree(DividedRows()) { content }
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.04)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
+            if let footer {
+                Text(footer).font(.caption).foregroundStyle(.secondary).padding(.leading, 10)
+            }
+        }
+    }
+}
+
+private struct DividedRows: _VariadicView_MultiViewRoot {
+    func body(children: _VariadicView.Children) -> some View {
+        VStack(spacing: 0) {
+            ForEach(children) { child in
+                child
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                if child.id != children.last?.id {
+                    Divider().padding(.horizontal, 10)
+                }
+            }
+        }
+    }
+}
+
+/// A title on the left and its control or value on the right.
+struct Row<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer(minLength: 12)
+            content.labelsHidden().fixedSize()
+        }
+    }
+}
+
+extension Row where Content == Text {
+    init(_ title: String, _ value: String) {
+        self.init(title) { Text(value).foregroundColor(.secondary) }
+    }
+}
+
+/// A title (and grey note) on the left with a switch on the right.
+struct SwitchRow: View {
+    let title: String
+    var detail: String? = nil
+    @Binding var isOn: Bool
+
+    init(_ title: String, _ detail: String? = nil, isOn: Binding<Bool>) {
+        self.title = title
+        self.detail = detail
+        _isOn = isOn
+    }
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+            }
+            Spacer(minLength: 12)
+            Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch)
+        }
+    }
+}
+
+// MARK: - Remove buttons that show on hover
+
+private struct RowHoveredKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    var rowHovered: Bool {
+        get { self[RowHoveredKey.self] }
+        set { self[RowHoveredKey.self] = newValue }
+    }
+}
+
+/// Tracks the pointer over one row, so moving the mouse only redraws that row, not the page.
+struct HoverReveal: ViewModifier {
+    @State private var on = false
+    func body(content: Content) -> some View {
+        content
+            .environment(\.rowHovered, on)
+            .onHover { on = $0 }
+    }
+}
+
+/// A row's remove button, shown while the pointer is over the row.
+struct RemoveButton: View {
+    @Environment(\.rowHovered) private var shown
+    let action: () -> Void
+
+    init(_ action: @escaping () -> Void) { self.action = action }
+
+    var body: some View {
+        Button(action: action) { Image(systemName: "minus.circle.fill") }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .opacity(shown ? 1 : 0)
+            .help("Remove")
     }
 }

@@ -173,7 +173,9 @@ final class ProjectStore: ObservableObject {
         didSet { saveOpenState() }
     }
     /// Which project the editor window shows.
-    @Published var editorSelection: UUID?
+    @Published var editorSelection: UUID? {
+        didSet { if UserDefaults.standard.bool(forKey: "timeEditor") { Timing.measure("select") } }
+    }
     /// What the check a few seconds after opening or closing found wrong, by project.
     @Published private(set) var problems: [UUID: Problem] = [:]
     /// Set when GitHub has a newer version than this build.
@@ -1063,4 +1065,17 @@ func deadlineText(_ deadline: Date, now: Date = Date()) -> String {
     if days == 0 { return "due today" }
     if days == 1 { return "due tomorrow" }
     return "due in \(days) days"
+}
+
+/// Debug timing (defaults write local.ihsaan.projectlauncher timeEditor -bool true): logs how long
+/// the main thread takes from a change until the screen has been redrawn.
+@MainActor
+enum Timing {
+    static func measure(_ label: String) {
+        let start = CFAbsoluteTimeGetCurrent()
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, Int.max) { _, _ in
+            Log.write(String(format: "TIMING %@ %.0f ms", label, (CFAbsoluteTimeGetCurrent() - start) * 1000))
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
 }
