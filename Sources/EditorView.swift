@@ -965,6 +965,12 @@ struct ProjectDetail: View {
 
 extension String {
     var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
+    /// "4th year project" → "4th Year Project" (unlike .capitalized, which gives "4Th").
+    var titleCased: String {
+        split(separator: " ", omittingEmptySubsequences: false)
+            .map { $0.first?.isLetter == true ? $0.prefix(1).uppercased() + $0.dropFirst() : String($0) }
+            .joined(separator: " ")
+    }
 }
 
 /// File and app icons, looked up once: asking macOS for an icon on every redraw made the editor slow.

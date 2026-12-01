@@ -204,6 +204,10 @@ final class ProjectStore: ObservableObject {
             MainActor.assumeIsolated { self?.flushSave() }
         }
         URLEvents.shared.handler = { [weak self] url in self?.handle(url) }
+        lastScreens = ScreenSetup.currentKey()
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.screensChanged() }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.heartbeat() }
         }
@@ -571,6 +575,35 @@ final class ProjectStore: ObservableObject {
         update(p.id) { $0.layouts[key] = frames }
         ScreenSetup.remember(key)
         Log.write("  [layout] saved \(found.count) window\(found.count == 1 ? "" : "s") for \(ScreenSetup.label(key))")
+    }
+
+    /// The screens connected when last checked.
+    private var lastScreens = ""
+    private var screenChangeWork: DispatchWorkItem?
+
+    /// A screen was plugged in or unplugged: open projects' windows go to their places for the
+    /// new screens. Otherwise macOS piles them onto the screens that are left, and closing the
+    /// project would then save that pile as the layout for these screens.
+    /// Screens can come and go a few times while connecting, so this waits until they settle.
+    private func screensChanged() {
+        screenChangeWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let now = ScreenSetup.currentKey()
+                guard now != self.lastScreens else { return }
+                self.lastScreens = now
+                Log.write("SCREENS now \(now) (\(ScreenSetup.label(ScreenSetup.activeKey())))")
+                for p in self.projects where self.openIDs.contains(p.id) {
+                    let frames = ScreenSetup.layout(for: p).filter { $0.kind != "file" || p.files.contains($0.key) }
+                    guard !frames.isEmpty else { continue }
+                    Log.write("  placing \(p.name)'s windows")
+                    Layouts.apply(frames)
+                }
+            }
+        }
+        screenChangeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
     }
 
     func saveLayoutsForOpenProjects() {

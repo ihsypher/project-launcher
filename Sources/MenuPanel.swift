@@ -327,7 +327,7 @@ private struct NowCard: View {
                 ProjectIcon(icon: project.icon, color: project.color, size: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(project.name).fontWeight(.semibold).lineLimit(1)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    subtitle.font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -349,11 +349,20 @@ private struct NowCard: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
     }
 
-    private var subtitle: String {
-        var parts: [String] = [store.isPaused(project) ? "Paused" : "Open"]
-        if let g = store.group(of: project) { parts.append(g.name.capitalized) }
-        if let d = project.deadline { parts.append(deadlineText(d).capitalizedFirst) }
-        return parts.joined(separator: " · ")
+    /// "4th Year Project · Due in 3 days". The due date always shows in full; the group name
+    /// gives way first if space is short. "Paused" leads when the timer is paused.
+    private var subtitle: some View {
+        var lead: [String] = []
+        if store.isPaused(project) { lead.append("Paused") }
+        if let g = store.group(of: project) { lead.append(g.name.titleCased) }
+        let due = project.deadline.map { deadlineText($0).capitalizedFirst }
+        return HStack(spacing: 0) {
+            if !lead.isEmpty {
+                Text(lead.joined(separator: " · ")).lineLimit(1).truncationMode(.tail)
+                if due != nil { Text(" · ").fixedSize() }
+            }
+            if let due { Text(due).lineLimit(1).fixedSize().layoutPriority(1) }
+        }
     }
 
     /// "1:24:07"
