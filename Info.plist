@@ -15,7 +15,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.65</string>
+	<string>1.66</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -35,5 +35,9 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Project Launcher controls Brave, Word, Excel and PowerPoint so it can find, arrange and minimise your project windows.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Project Launcher puts your project deadlines in a calendar and keeps them up to date.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Project Launcher puts your project deadlines in a calendar and keeps them up to date.</string>
 </dict>
 </plist>

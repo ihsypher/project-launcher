@@ -208,8 +208,57 @@ private struct IntegrationSettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            calendarSection
         }
-        .settingsPage(height: raycast ? 330 : 250)
+        .settingsPage(height: (raycast ? 330 : 250) + (calendar ? 230 : 150))
+    }
+
+    @AppStorage(CalendarSync.enabledKey) private var calendar = false
+    @AppStorage(CalendarSync.calendarKey) private var calendarID = ""
+    @State private var calendarNote = ""
+
+    private var calendarSection: some View {
+        Section {
+            DescribedToggle("Deadlines in Calendar",
+                            "Each project's deadline as an event, kept up to date as you change it.", isOn: Binding(
+                                get: { calendar },
+                                set: { on in
+                                    if on {
+                                        CalendarSync.requestAccess { granted in
+                                            calendar = granted
+                                            calendarNote = granted ? "" : "Project Launcher needs Calendar access: System Settings › Privacy & Security › Calendars."
+                                            if granted { CalendarSync.sync(store.projects, groups: store.groups) }
+                                        }
+                                    } else {
+                                        calendar = false
+                                        CalendarSync.removeAll()
+                                    }
+                                }))
+            if calendar {
+                Picker("Calendar", selection: Binding(
+                    get: { calendarID },
+                    set: { calendarID = $0; CalendarSync.sync(store.projects, groups: store.groups) })) {
+                    Text("\(CalendarSync.ownCalendarName) (its own)").tag("")
+                    ForEach(CalendarSync.writableCalendars(), id: \.account) { group in
+                        Section(group.account) {
+                            ForEach(group.calendars, id: \.calendarIdentifier) { c in
+                                Text(c.title).tag(c.calendarIdentifier)
+                            }
+                        }
+                    }
+                }
+            }
+            LabeledContent("One-off file") {
+                Button("Export .ics…") { CalendarSync.exportFile(store.projects, groups: store.groups) }
+            }
+        } header: {
+            Text("Calendar")
+        } footer: {
+            Text(calendarNote.isEmpty
+                 ? "For Google Calendar, add your Google account in System Settings › Internet Accounts and pick one of its calendars here. Or export a file and import it at calendar.google.com › Settings › Import."
+                 : calendarNote)
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 

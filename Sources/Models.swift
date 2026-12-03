@@ -162,11 +162,12 @@ final class ProjectStore: ObservableObject {
         didSet {
             ScreenSetup.savedKeys = Set(projects.flatMap { $0.layouts.keys })
             save()
+            CalendarSync.syncSoon(projects, groups: groups)
         }
     }
     /// Named groups of projects (e.g. "Radiation"), shown as submenus.
     @Published var groups: [ProjectGroup] = [] {
-        didSet { save() }
+        didSet { save(); CalendarSync.syncSoon(projects, groups: groups) }
     }
     /// Which projects are currently "open" (ticked).
     @Published private(set) var openIDs: Set<UUID> = [] {
